@@ -60,6 +60,19 @@ vectors, weighted RRF fusion, EmbeddingGemma-300M-Q8 + Qwen3 reranker +
 8. **Polish:** fsnotify live watch; `.picoqmdignore`; path-segment +
    H1/H2 FTS columns; EmbeddingGemma QAT q4_0 (278MB) as default download.
 
+## Deferred from the qmd 2.9.0 review (2026-11-30)
+
+- **Remote embedding provider**: embed the index through another machine's
+  OpenAI-compatible server (`models.embed: "http://host/v1#model"`). Needs a
+  separate vector fingerprint for remote vectors and batch limits. Build when
+  a low-power device needs to borrow an embedder; `picoqmd serve` is already
+  the server side.
+- **Metadata filtering** from frontmatter (large).
+- **Vector index partitioned by collection** (large, needs a migration).
+- **Doctor memory use** on very large indexes; **document body size cap**.
+- **Unscoped BM25 as one global query**: mixed evidence on an 8-query
+  fixture (better precision, worse recall); per-collection fusion kept.
+
 ## Explicitly rejected
 - **LEANN selective recomputation** — saves disk (surplus) by spending
   query-time embed compute (scarce, GPU-less). Inverted economics.

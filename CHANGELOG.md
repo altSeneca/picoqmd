@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.8.0] - 2026-11-30
+
+Port round for qmd 2.9.0.
+
+### Sync
+
+- **Unchanged files are skipped by mtime and size.** `sync` no longer reads
+  and hashes every file on every run. Measured on an 11,000-document index:
+  steady-state `sync --no-embed` 25.6 s to 0.4 s. The first sync after
+  upgrading re-reads everything once to record the stat state. A file
+  modified within 2 seconds of being scanned is re-read on the next sync
+  (git's racy-clean rule). `sync --full` bypasses the skip.
+- **Batched scan transactions.** Index writes commit in batches of 500 files
+  or 250 ms, whichever comes first, instead of once per document. A sync that
+  changes nothing takes no write lock at all.
+- A file that was removed and later restored with identical content is now
+  reactivated (it used to stay inactive).
+
+### Embedding
+
+- **Embed lock.** One embed run per index at a time. A second `sync`,
+  `embed`, `add` or `update` prints "Another embed is already running;
+  skipping." and exits 0; `cleanup` and `migrate-vectors` refuse to run during
+  an embed. The lock is held through a sidecar `<index>.embed-lock.sqlite`
+  and is released by the OS if the process dies.
+- **No orphaned embed workers.** The worker subprocess exits when its
+  orchestrator dies, so embedding never continues outside the lock.
+
+### Search
+
+- **Query expansion dedupe.** An expansion equal to the original query (the
+  parser and the no-model fallback pad with it), or repeating another
+  expansion, no longer runs its own search or counts again in fusion.
+- **Multi-collection scope runs one query.** `-c a,b` is a single BM25 query
+  over both collections, so the order no longer depends on how the
+  collections are listed.
+- **Deterministic ordering.** Score ties are broken by path in BM25, vector,
+  RRF and hybrid results. Unscoped MCP search, which fuses per collection,
+  used to return every collection's top hit in random order; ties now go to
+  the stronger BM25 match.
+
+### Fixes
+
+- **Notes saved through the HTTP server could be lost.** Concurrent `note`
+  saves raced on `observations.json` (377 of 400 lost in a four-client test).
+  Saves are now serialized and written atomically, and an unparseable file is
+  left alone.
+
 ## [0.7.0] - 2026-11-30
 
 ### OpenAI-compatible embeddings API

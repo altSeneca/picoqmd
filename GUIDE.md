@@ -121,9 +121,12 @@ picoqmd add ~/wiki --no-embed                    # BM25 only, instant
 ```
 picoqmd sync
 picoqmd sync --no-embed    # re-index only, skip embedding
+picoqmd sync --full        # re-read every file, ignoring the unchanged-file skip
 ```
 
-Detects changed files across all collections, re-indexes them, and generates embeddings for new/modified documents. Incremental: only what changed gets processed. Use `--no-embed` to re-index without triggering model downloads or embedding.
+Detects changed files across all collections, re-indexes them, and generates embeddings for new/modified documents. Incremental: files whose modification time and size match the last sync are skipped without being read. Use `--no-embed` to re-index without triggering model downloads or embedding, and `--full` if a file changed without its mtime or size changing.
+
+Only one embed runs per index at a time. If another `sync` or `embed` is already embedding, the second one re-indexes, prints "Another embed is already running; skipping." and exits 0.
 
 `update` and `embed` are aliases for `sync`.
 
