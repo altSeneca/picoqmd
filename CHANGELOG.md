@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.7.0] - 2026-11-30
+
+### OpenAI-compatible embeddings API
+
+- New `picoqmd serve` command (default `127.0.0.1:8181`) exposes the local
+  EmbeddingGemma model as `POST /v1/embeddings` and `GET /v1/models` in the
+  OpenAI wire format, next to the existing `POST /mcp` and `GET /health`.
+  OpenClaw and other harnesses that accept an OpenAI-compatible embedding
+  provider can now use PicoQMD directly. `picoqmd mcp --http` serves the
+  same routes.
+- Accepts string or string-array `input`, `encoding_format` `float` or
+  `base64`, and `dimensions` (Matryoshka truncation, 1 to 768). Vectors are
+  full 768-dim and L2-normalized by default, independent of the index's
+  `PICOQMD_EMBED_DIM`; `serve --dimensions N` sets a server-side default for
+  clients that cannot send the field. The request's `model` is echoed back. An optional
+  `input_type` (`query` / `document`) applies EmbeddingGemma's task prefix.
+- `PICOQMD_API_KEY` requires a matching bearer token on the `/v1` routes.
+- Internals: `Embedder.EmbedText` returns the untruncated vector and token
+  count; `Embed` is now a thin wrapper, so stored and query vectors are
+  unchanged.
+
+### Fixes
+
+- `--index` is threaded through to the embed worker (#1, thanks Gulluth).
+- The stub build for platforms without llama.cpp (32-bit ARM and others)
+  compiles again; the `--index` change had left its signatures behind.
+
 ## [0.6.2] - 2026-08-29
 
 ### Rerank-on-ambiguity

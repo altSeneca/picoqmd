@@ -222,6 +222,23 @@ picoqmd mcp                           # stdio transport (for Claude Code/Desktop
 picoqmd mcp --http :8181              # HTTP transport
 ```
 
+### `serve`: HTTP server with OpenAI-compatible embeddings
+
+```
+picoqmd serve                         # 127.0.0.1:8181
+picoqmd serve --addr 0.0.0.0:8181     # all interfaces; set PICOQMD_API_KEY
+picoqmd serve --dimensions 256        # default to 256-dim vectors
+```
+
+Serves `POST /v1/embeddings` and `GET /v1/models` in the OpenAI wire format, plus MCP at `POST /mcp` and `GET /health`. Use it as the embedding provider for OpenClaw or any harness that takes an OpenAI-compatible base URL (`http://127.0.0.1:8181/v1`).
+
+- `input`: a string or an array of strings. Token arrays are not supported.
+- Vectors are 768-dim and L2-normalized. `dimensions` returns a smaller Matryoshka embedding. This is independent of `PICOQMD_EMBED_DIM`, which only governs the vectors PicoQMD stores in its own index.
+- `encoding_format`: `float` or `base64`.
+- `input_type` (extension): `query` or `document` applies EmbeddingGemma's task prefix. Without it, text is embedded verbatim.
+- The `model` field is echoed back; any name works.
+- Requests are embedded one at a time on the single loaded model, which unloads after the usual idle timeout.
+
 Exposes 7 tools: `search`, `vector_search`, `deep_search`, `research`, `get`, `multi_get`, `status`.
 
 #### Claude Code Integration
@@ -300,6 +317,7 @@ Override with `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`.
 | Variable | Purpose |
 |---|---|
 | `PICOQMD_EMBED_DIM` | Matryoshka truncation dimension for embeddings (default 256; 0 = full model dimension) |
+| `PICOQMD_API_KEY` | Require `Authorization: Bearer <key>` on the `/v1` HTTP routes (unset = any key accepted) |
 | `PICOQMD_LIB` | Path to llama.cpp shared library (skips auto-download) |
 | `YZMA_LIB` | Fallback for llama.cpp library path |
 | `XDG_CONFIG_HOME` | Override config directory |

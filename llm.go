@@ -289,11 +289,27 @@ func (e *LLMEngine) Close() {
 // ---------------------------------------------------------------------------
 
 func (e *LLMEngine) Embed(text string, isQuery bool) ([]float32, error) {
+	input := text
+	if isQuery {
+		input = fmt.Sprintf("task: search result | query: %s", text)
+	}
+	vec, _, err := e.EmbedText(input)
+	if err != nil {
+		return nil, err
+	}
+	// Matryoshka truncation: both document and query embeddings pass through
+	// here (BatchEmbed delegates), so stored and query vectors always agree.
+	return truncateMRL(vec, embedTargetDim()), nil
+}
+
+// EmbedText embeds input verbatim at the model's full dimension and returns
+// the number of tokens evaluated (after truncation to the context window).
+func (e *LLMEngine) EmbedText(input string) ([]float32, int, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	if err := e.ensureEmbedModel(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	runtime.LockOSThread()
@@ -310,16 +326,9 @@ func (e *LLMEngine) Embed(text string, isQuery bool) ([]float32, error) {
 		ctxParams.Embeddings = 1
 		ctx, err := llama.InitFromModel(e.embedModel, ctxParams)
 		if err != nil {
-			return nil, fmt.Errorf("failed to recreate embedding context: %w", err)
+			return nil, 0, fmt.Errorf("failed to recreate embedding context: %w", err)
 		}
 		e.embedCtx = ctx
-	}
-
-	var input string
-	if isQuery {
-		input = fmt.Sprintf("task: search result | query: %s", text)
-	} else {
-		input = text
 	}
 
 	vocab := llama.ModelGetVocab(e.embedModel)
@@ -338,24 +347,22 @@ func (e *LLMEngine) Embed(text string, isQuery bool) ([]float32, error) {
 
 	batch := llama.BatchGetOne(tokens)
 	if _, err := llama.Decode(e.embedCtx, batch); err != nil {
-		return nil, fmt.Errorf("embedding decode failed: %w", err)
+		return nil, 0, fmt.Errorf("embedding decode failed: %w", err)
 	}
 	runtime.KeepAlive(tokens)
 
 	nEmbd := llama.ModelNEmbd(e.embedModel)
 	vec, err := llama.GetEmbeddingsSeq(e.embedCtx, 0, nEmbd)
 	if err != nil {
-		return nil, fmt.Errorf("get embeddings failed: %w", err)
+		return nil, 0, fmt.Errorf("get embeddings failed: %w", err)
 	}
 	if vec == nil {
-		return nil, fmt.Errorf("no embeddings returned (model may not support embedding mode)")
+		return nil, 0, fmt.Errorf("no embeddings returned (model may not support embedding mode)")
 	}
 
 	result := make([]float32, len(vec))
 	copy(result, vec)
-	// Matryoshka truncation: both document and query embeddings pass through
-	// here (BatchEmbed delegates), so stored and query vectors always agree.
-	return truncateMRL(result, embedTargetDim()), nil
+	return result, len(tokens), nil
 }
 
 func (e *LLMEngine) BatchEmbed(texts []string) ([][]float32, error) {

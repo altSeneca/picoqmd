@@ -22,6 +22,10 @@ import (
 type Embedder interface {
 	Embed(text string, isQuery bool) ([]float32, error)
 	BatchEmbed(texts []string) ([][]float32, error)
+	// EmbedText embeds text verbatim (no task prefix) at the model's full
+	// dimension (no Matryoshka truncation) and reports the token count.
+	// It backs the OpenAI-compatible /v1/embeddings endpoint.
+	EmbedText(text string) (vec []float32, tokens int, err error)
 	ExpandQuery(query, intent string) ([]QueryExpansion, error)
 	Rerank(query, intent string, candidates []string) ([]float64, error)
 	Close()

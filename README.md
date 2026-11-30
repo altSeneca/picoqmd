@@ -138,6 +138,36 @@ picoqmd mcp --http :8181
 
 Any agent that speaks [Model Context Protocol](https://modelcontextprotocol.io/) can connect. The MCP server exposes the same search tools whether you're on a Mac Studio or a Pi Zero.
 
+## OpenAI-Compatible Embeddings API
+
+`picoqmd serve` exposes the local EmbeddingGemma model through the OpenAI embeddings protocol, so OpenClaw and any other AI harness that accepts an OpenAI-compatible embedding provider can use PicoQMD as a fully local one:
+
+```sh
+picoqmd serve                      # listens on 127.0.0.1:8181
+picoqmd serve --addr 0.0.0.0:8181  # reachable from other machines (set PICOQMD_API_KEY)
+```
+
+```sh
+curl http://127.0.0.1:8181/v1/embeddings \
+  -H "Content-Type: application/json" \
+  -d '{"model": "embeddinggemma-300M-Q8_0", "input": ["first text", "second text"]}'
+```
+
+Point the client at base URL `http://127.0.0.1:8181/v1`, model `embeddinggemma-300M-Q8_0`, and any API key.
+
+| Detail | Behavior |
+|---|---|
+| Routes | `POST /v1/embeddings`, `GET /v1/models` (also without the `/v1` prefix) |
+| `input` | A string or an array of strings (up to 2048). Token arrays are rejected. |
+| Dimensions | 768 by default, L2-normalized. Pass `dimensions` (1 to 768) for a smaller Matryoshka embedding, or start the server with `--dimensions N` if the client cannot send that field. |
+| `encoding_format` | `float` and `base64` (the OpenAI SDK default) |
+| `model` | Any name is accepted and echoed back; there is one embedding model. |
+| `input_type` | Optional extension: `query` or `document` adds EmbeddingGemma's task prefix. Omitted, text is embedded verbatim. |
+| Long inputs | Truncated to the model's 2048-token context |
+| Auth | Set `PICOQMD_API_KEY` to require `Authorization: Bearer <key>`. Unset, any key is accepted. |
+
+The same server also answers MCP at `POST /mcp`, and `picoqmd mcp --http` serves the embeddings routes too.
+
 ## MCP Tools Reference
 
 | Tool | Description | Requires Models |

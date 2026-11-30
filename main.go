@@ -55,7 +55,7 @@ import (
 // ---------------------------------------------------------------------------
 
 const (
-	version       = "0.6.2"
+	version       = "0.7.0"
 	defaultDB     = "index.sqlite"
 	chunkTarget   = 900 // target tokens per chunk
 	chunkLookback = 200 // tokens to look back for break points
@@ -1647,6 +1647,10 @@ type MCPServer struct {
 	engine Embedder
 	hybrid Searcher
 	config *Config
+
+	// embedDim is the default output dimension for /v1/embeddings when a
+	// request does not send `dimensions` (0 = the model's full dimension).
+	embedDim int
 }
 
 type MCPRequest struct {
@@ -1675,6 +1679,7 @@ func NewMCPServer(store *Store, engine Embedder, config *Config) *MCPServer {
 func (m *MCPServer) ServeHTTP(addr string) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /mcp", m.handleMCP)
+	m.registerOpenAIRoutes(mux)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		cols, docs, chunks, _ := m.store.Stats()
 		json.NewEncoder(w).Encode(map[string]any{
@@ -1685,7 +1690,7 @@ func (m *MCPServer) ServeHTTP(addr string) error {
 		})
 	})
 
-	log.Printf("picoqmd MCP server listening on %s", addr)
+	log.Printf("picoqmd server listening on %s (MCP: POST /mcp, OpenAI embeddings: POST /v1/embeddings)", addr)
 	return http.ListenAndServe(addr, mux)
 }
 
@@ -3383,7 +3388,45 @@ Quick start:
 			return server.ServeStdio()
 		},
 	}
-	mcpCmd.Flags().String("http", "", "HTTP listen address (e.g., :8181)")
+	mcpCmd.Flags().String("http", "", "HTTP listen address (e.g., :8181); also serves the OpenAI-compatible /v1/embeddings")
+
+	// --- serve ---
+	serveCmd := &cobra.Command{
+		Use:   "serve",
+		Short: "Start the HTTP server: OpenAI-compatible /v1/embeddings plus MCP at /mcp",
+		Long: `Start the HTTP server.
+
+  POST /v1/embeddings   OpenAI-compatible embeddings (local EmbeddingGemma, 768 dims;
+                        pass "dimensions" for a smaller Matryoshka embedding)
+  GET  /v1/models       model list
+  POST /mcp             MCP (same tools as "picoqmd mcp")
+  GET  /health          index statistics
+
+Point an OpenAI-compatible client at http://<addr>/v1. Set PICOQMD_API_KEY to
+require "Authorization: Bearer <key>" on the /v1 routes; without it any key is
+accepted, so keep the default loopback address unless a key is set.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			addr, _ := cmd.Flags().GetString("addr")
+			cfg, _, err := loadConfig(indexName)
+			if err != nil {
+				return err
+			}
+			store, err := NewStore(dbPath(indexName))
+			if err != nil {
+				return err
+			}
+			defer store.Close()
+			dims, _ := cmd.Flags().GetInt("dimensions")
+			if dims < 0 {
+				return fmt.Errorf("--dimensions must be 0 or a positive integer")
+			}
+			server := NewMCPServer(store, NewLLMEngine(cacheDir()), cfg)
+			server.embedDim = dims
+			return server.ServeHTTP(addr)
+		},
+	}
+	serveCmd.Flags().String("addr", "127.0.0.1:8181", "HTTP listen address")
+	serveCmd.Flags().Int("dimensions", 0, "default /v1/embeddings dimension for clients that cannot send \"dimensions\" (0 = full 768)")
 
 	// --- context add ---
 	contextCmd := &cobra.Command{Use: "context", Short: "Manage context descriptions"}
@@ -3584,7 +3627,7 @@ Quick start:
 		},
 	}
 
-	root.AddCommand(topAddCmd, syncCmd, collectionCmd, updateCmd, embedCmd, searchCmd, vsearchCmd, queryCmd, getCmd, statusCmd, mcpCmd, contextCmd, modelCmd, embedWorkerCmd, exportCmd, importCmd,
+	root.AddCommand(topAddCmd, syncCmd, collectionCmd, updateCmd, embedCmd, searchCmd, vsearchCmd, queryCmd, getCmd, statusCmd, mcpCmd, serveCmd, contextCmd, modelCmd, embedWorkerCmd, exportCmd, importCmd,
 		newDoctorCmd(func() string { return dbPath(indexName) }),
 		newCleanupCmd(func() string { return dbPath(indexName) }),
 		newMigrateVectorsCmd(func() string { return dbPath(indexName) }),

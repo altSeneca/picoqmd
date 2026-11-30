@@ -29,6 +29,10 @@ func (e *stubEngine) Embed(text string, isQuery bool) ([]float32, error) {
 	return nil, fmt.Errorf("embedding not supported on this platform (requires amd64 or arm64)")
 }
 
+func (e *stubEngine) EmbedText(text string) ([]float32, int, error) {
+	return nil, 0, fmt.Errorf("embedding not supported on this platform (requires amd64 or arm64)")
+}
+
 func (e *stubEngine) BatchEmbed(texts []string) ([][]float32, error) {
 	return nil, fmt.Errorf("embedding not supported on this platform")
 }
@@ -152,15 +156,15 @@ func (s *BM25OnlySearcher) Search(ctx context.Context, query, intent, collection
 // Stub functions
 // ---------------------------------------------------------------------------
 
-func embedWorker(maxDocs int, collection string) error {
+func embedWorker(maxDocs int, collection, index string) error {
 	return fmt.Errorf("embedding not supported on this platform (requires amd64 or arm64)")
 }
 
-func embedAll(store *Store, collection string) error {
+func embedAll(store *Store, collection, index string) error {
 	return fmt.Errorf("embedding not supported on this platform (requires amd64 or arm64)")
 }
 
-func syncAll(store *Store, engine Embedder, cfg *Config, skipEmbed bool) error {
+func syncAll(store *Store, engine Embedder, cfg *Config, skipEmbed bool, index string) error {
 	for _, col := range cfg.Collections {
 		if err := indexCollection(store, col); err != nil {
 			log.Printf("error indexing %s: %v", col.Name, err)
