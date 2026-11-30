@@ -365,15 +365,22 @@ func (s *Store) UpsertCollection(name, path, glob, ctx string) (int64, error) {
 // UpsertDocument indexes a single document, updating FTS. mtimeMs and size
 // record the file's stat state for the unchanged-file fast path; pass -1 for
 // either to mark the row as not trusted.
-func (s *Store) UpsertDocument(colID int64, relPath, title, content string, mtimeMs, size int64) (err error) {
-	hash := contentHash(content)
-	docid := hash[:6]
-
+func (s *Store) UpsertDocument(colID int64, relPath, title, content string, mtimeMs, size int64) error {
 	conn, err := s.pool.Take(context.Background())
 	if err != nil {
 		return err
 	}
 	defer s.pool.Put(conn)
+	return upsertDocumentConn(conn, colID, relPath, title, content, mtimeMs, size)
+}
+
+// upsertDocumentConn is UpsertDocument on a caller-supplied connection. It
+// uses a savepoint, so it also works inside an explicit transaction and a
+// failure rolls back only this document.
+func upsertDocumentConn(conn *sqlite.Conn, colID int64, relPath, title, content string, mtimeMs, size int64) (err error) {
+	hash := contentHash(content)
+	docid := hash[:6]
+
 	defer sqlitex.Save(conn)(&err)
 
 	// Check if document exists and hash unchanged
@@ -2183,6 +2190,12 @@ func textResult(text string) map[string]any {
 // ---------------------------------------------------------------------------
 
 const (
+	// scanBatchFiles and scanBatchMaxAge bound one write transaction while
+	// indexing. The write lock is never held past either limit, because a
+	// long-lived MCP server reads (and sometimes writes) the same database.
+	scanBatchFiles  = 500
+	scanBatchMaxAge = 250 * time.Millisecond
+
 	// racyWindowMs: a file modified less than this long before we stat it
 	// may still be mid-write with the same mtime tick (git's "racy clean"
 	// problem), so its stat state is stored untrusted and it is re-read on
@@ -2190,18 +2203,63 @@ const (
 	racyWindowMs = 2000
 )
 
+// scanTx manages rolling BEGIN IMMEDIATE ... COMMIT batches on one conn.
+// Batches open lazily on the first write, so a scan that changes nothing
+// never takes the write lock.
+type scanTx struct {
+	conn  *sqlite.Conn
+	open  bool
+	start time.Time
+	n     int
+}
+
+// ensure makes a batch available for one more write, rolling over a batch
+// that is full or too old.
+func (t *scanTx) ensure() error {
+	if t.open && (t.n >= scanBatchFiles || time.Since(t.start) >= scanBatchMaxAge) {
+		if err := t.commit(); err != nil {
+			return err
+		}
+	}
+	if !t.open {
+		if err := sqlitex.Execute(t.conn, "BEGIN IMMEDIATE", nil); err != nil {
+			return err
+		}
+		t.open = true
+		t.start = time.Now()
+		t.n = 0
+	}
+	t.n++
+	return nil
+}
+
+func (t *scanTx) commit() error {
+	if !t.open {
+		return nil
+	}
+	if err := sqlitex.Execute(t.conn, "COMMIT", nil); err != nil {
+		t.rollback()
+		return err
+	}
+	t.open = false
+	return nil
+}
+
+// rollback discards the open batch only; earlier batches stay committed.
+func (t *scanTx) rollback() {
+	if t.open {
+		sqlitex.Execute(t.conn, "ROLLBACK", nil)
+		t.open = false
+	}
+}
+
 type fileStat struct{ mtimeMs, size int64 }
 
 // loadActiveStats returns path -> stored stat state for a collection's
 // active documents.
-func (s *Store) loadActiveStats(colID int64) (map[string]fileStat, error) {
-	conn, err := s.pool.Take(context.Background())
-	if err != nil {
-		return nil, err
-	}
-	defer s.pool.Put(conn)
+func loadActiveStats(conn *sqlite.Conn, colID int64) (map[string]fileStat, error) {
 	m := make(map[string]fileStat)
-	err = sqlitex.Execute(conn,
+	err := sqlitex.Execute(conn,
 		`SELECT path, mtime_ms, size FROM documents WHERE col_id=? AND active=1`,
 		&sqlitex.ExecOptions{
 			Args: []any{colID},
@@ -2239,12 +2297,23 @@ func indexCollection(store *Store, col CollectionConfig, full bool) (err error) 
 		return err
 	}
 
+	// One conn for the whole walk. Nothing inside the walk may take another
+	// pooled conn while a write batch is open.
+	conn, err := store.pool.Take(context.Background())
+	if err != nil {
+		return err
+	}
+	defer store.pool.Put(conn)
+
 	var known map[string]fileStat
 	if !full {
-		if known, err = store.loadActiveStats(colID); err != nil {
+		if known, err = loadActiveStats(conn, colID); err != nil {
 			return err
 		}
 	}
+
+	tx := &scanTx{conn: conn}
+	defer tx.rollback() // no-op after a successful commit
 
 	activePaths := make(map[string]bool)
 	var count, unchanged int
@@ -2298,8 +2367,11 @@ func indexCollection(store *Store, col CollectionConfig, full bool) (err error) 
 		}
 
 		activePaths[relPath] = true
+		if err := tx.ensure(); err != nil {
+			return err
+		}
 		title := extractTitle(string(content), relPath)
-		if err := store.UpsertDocument(colID, relPath, title, string(content), mtimeMs, size); err != nil {
+		if err := upsertDocumentConn(conn, colID, relPath, title, string(content), mtimeMs, size); err != nil {
 			log.Printf("  skip %s: %v", relPath, err)
 			return nil
 		}
@@ -2310,8 +2382,25 @@ func indexCollection(store *Store, col CollectionConfig, full bool) (err error) 
 		return err
 	}
 
-	if err := store.DeactivateStale(colID, activePaths); err != nil {
-		log.Printf("  warning: deactivate stale: %v", err)
+	stale, err := staleActivePaths(conn, colID, activePaths)
+	if err != nil {
+		return err
+	}
+	for _, p := range stale {
+		if err := tx.ensure(); err != nil {
+			return err
+		}
+		if err := sqlitex.Execute(conn,
+			`UPDATE documents SET active=0 WHERE col_id=? AND path=?`,
+			&sqlitex.ExecOptions{Args: []any{colID, p}}); err != nil {
+			return err
+		}
+	}
+	if err := tx.commit(); err != nil {
+		return err
+	}
+	if len(stale) > 0 {
+		fmt.Printf("  Deactivated %d stale documents\n", len(stale))
 	}
 
 	fmt.Printf("  Indexed %d documents from %q (%d unchanged)\n", count, col.Name, unchanged)
