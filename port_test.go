@@ -267,7 +267,7 @@ func newMultiColStore(t *testing.T, cols map[string]map[string]string) *Store {
 		if _, err := store.UpsertCollection(col, colDir, "**/*.md", ""); err != nil {
 			t.Fatal(err)
 		}
-		if err := indexCollection(store, CollectionConfig{Name: col, Path: colDir, Glob: "**/*.md"}); err != nil {
+		if err := indexCollection(store, CollectionConfig{Name: col, Path: colDir, Glob: "**/*.md"}, false); err != nil {
 			t.Fatal(err)
 		}
 	}
