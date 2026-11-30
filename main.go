@@ -2122,10 +2122,22 @@ func (m *MCPServer) getDocHash(docid string) string {
 	return doc.Hash
 }
 
+// observationsMu serializes saveObservation within one server process. The
+// HTTP transport handles requests concurrently, and an unguarded
+// read-modify-write of the JSON file dropped most notes saved at once.
+var observationsMu sync.Mutex
+
 func saveObservation(path string, obs Observation) {
+	observationsMu.Lock()
+	defer observationsMu.Unlock()
+
 	var observations []Observation
-	if data, err := os.ReadFile(path); err == nil {
-		json.Unmarshal(data, &observations)
+	if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
+		if err := json.Unmarshal(data, &observations); err != nil {
+			// Never replace a file we cannot parse with a one-note file.
+			log.Printf("observations: %s is unreadable (%v); note not saved", path, err)
+			return
+		}
 	}
 	// Update existing observation for same docid, or append
 	found := false
@@ -2141,7 +2153,17 @@ func saveObservation(path string, obs Observation) {
 	}
 	os.MkdirAll(filepath.Dir(path), 0o755)
 	data, _ := json.MarshalIndent(observations, "", "  ")
-	os.WriteFile(path, data, 0o644)
+	// Write-then-rename so a concurrent reader (another server process, or
+	// getStaleObservations) never sees a half-written file.
+	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		log.Printf("observations: %v", err)
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		log.Printf("observations: %v", err)
+	}
 }
 
 func getStaleObservations(path string, store *Store) []Observation {

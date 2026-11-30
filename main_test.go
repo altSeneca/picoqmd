@@ -1,9 +1,12 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -380,5 +383,38 @@ func TestBM25SnippetsFromDisk(t *testing.T) {
 	}
 	if r.Line != 3 {
 		t.Errorf("snippet line = %d, want 3", r.Line)
+	}
+}
+
+func TestSaveObservationConcurrent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "observations.json")
+	const n = 200
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			saveObservation(path, Observation{DocID: fmt.Sprintf("d%03d", i), Note: "n"})
+		}(i)
+	}
+	wg.Wait()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []Observation
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("file is not valid JSON: %v", err)
+	}
+	if len(got) != n {
+		t.Fatalf("saved %d observations, want %d (concurrent saves lost notes)", len(got), n)
+	}
+
+	// An unparseable file must be left alone, not replaced.
+	os.WriteFile(path, []byte("{broken"), 0o644)
+	saveObservation(path, Observation{DocID: "x", Note: "n"})
+	if after, _ := os.ReadFile(path); string(after) != "{broken" {
+		t.Errorf("unparseable file was overwritten: %q", after)
 	}
 }
