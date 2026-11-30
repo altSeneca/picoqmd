@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.8.1] - 2026-11-30
+
+### Fixes
+
+- **First-run setup failed on Linux machines with CUDA installed** (including
+  WSL laptops with an NVIDIA GPU). When `/usr/local/cuda` existed, PicoQMD
+  requested a `ubuntu-x64-cuda` llama.cpp build, which llama.cpp does not
+  publish, so the download returned 404 and left the lib directory empty.
+  Linux now always downloads the CPU build. For GPU inference on Linux, set
+  `PICOQMD_LIB` to your own CUDA or Vulkan build of libllama.
+- **linux/arm64 asked for a llama.cpp archive that does not exist** at the
+  pinned release (b8121) and got the same 404. It now reports that no
+  prebuilt exists and how to supply one through `PICOQMD_LIB`. BM25 search is
+  unaffected.
+- A failed runtime download now names the URL and the `PICOQMD_LIB`
+  workaround.
+
 ## [0.8.0] - 2026-11-30
 
 Port round for qmd 2.9.0.

@@ -62,6 +62,12 @@ vectors, weighted RRF fusion, EmbeddingGemma-300M-Q8 + Qwen3 reranker +
 
 ## Deferred from the qmd 2.9.0 review (2026-11-30)
 
+- **Move the llama.cpp pin** (b8121) forward together with the yzma
+  bindings. Current llama.cpp releases publish `ubuntu-arm64` and
+  `ubuntu-cuda-*` archives, which would give Raspberry Pi 64-bit an
+  automatic download and Linux NVIDIA machines GPU inference. Needs an ABI
+  check against yzma and a bench run before shipping.
+
 - **Remote embedding provider**: embed the index through another machine's
   OpenAI-compatible server (`models.embed: "http://host/v1#model"`). Needs a
   separate vector fingerprint for remote vectors and batch limits. Build when

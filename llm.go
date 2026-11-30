@@ -843,7 +843,7 @@ func (e *LLMEngine) ensureLib() error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("download llama.cpp: HTTP %d", resp.StatusCode)
+		return fmt.Errorf("download llama.cpp: HTTP %d for %s (download a build yourself and set PICOQMD_LIB to its libllama path to work around)", resp.StatusCode, url)
 	}
 
 	ext := ".tar.gz"
@@ -883,28 +883,41 @@ func (e *LLMEngine) ensureLib() error {
 }
 
 func llamaReleaseURL() (string, error) {
+	return llamaReleaseURLFor(runtime.GOOS, runtime.GOARCH)
+}
+
+// llamaReleaseURLFor returns the prebuilt llama.cpp archive for a platform.
+// Only assets that exist at the pinned llamaCppRelease may be returned; a
+// wrong name is a 404 that breaks first-run setup. At b8121 that means:
+//   - linux/amd64 always gets the CPU build. The old "/usr/local/cuda exists,
+//     fetch ubuntu-x64-cuda" branch requested a file that was never published
+//     and failed on every machine with CUDA installed (WSL laptops with an
+//     NVIDIA GPU among them).
+//   - linux/arm64 has no prebuilt at all, so it gets a clear error instead.
+//
+// Newer llama.cpp releases do publish ubuntu-arm64 and ubuntu-cuda-*
+// archives; using them means moving the pin together with the yzma bindings
+// (see ROADMAP.md). Until then, GPU or arm64 Linux users set PICOQMD_LIB.
+func llamaReleaseURLFor(goos, goarch string) (string, error) {
 	base := "https://github.com/ggml-org/llama.cpp/releases/download/" +
 		llamaCppRelease + "/llama-" + llamaCppRelease + "-bin-"
-	switch runtime.GOOS {
+	switch goos {
 	case "darwin":
-		switch runtime.GOARCH {
+		switch goarch {
 		case "arm64":
 			return base + "macos-arm64.tar.gz", nil
 		case "amd64":
 			return base + "macos-x64.tar.gz", nil
 		}
 	case "linux":
-		switch runtime.GOARCH {
+		switch goarch {
 		case "amd64":
-			if _, err := os.Stat("/usr/local/cuda"); err == nil {
-				return base + "ubuntu-x64-cuda.tar.gz", nil
-			}
 			return base + "ubuntu-x64.tar.gz", nil
 		case "arm64":
-			return base + "ubuntu-arm64.tar.gz", nil
+			return "", fmt.Errorf("llama.cpp %s has no prebuilt library for linux/arm64: build llama.cpp at that tag and set PICOQMD_LIB to libllama.so (BM25 search works without it)", llamaCppRelease)
 		}
 	}
-	return "", fmt.Errorf("unsupported platform: %s/%s — install llama.cpp manually and set PICOQMD_LIB", runtime.GOOS, runtime.GOARCH)
+	return "", fmt.Errorf("unsupported platform: %s/%s — install llama.cpp manually and set PICOQMD_LIB", goos, goarch)
 }
 
 func extractLibsFromZip(zipPath, destDir string) error {
