@@ -17,3 +17,6 @@ compare.sh
 *.swp
 *.swo
 *~
+
+# Agent worktrees
+.claude/

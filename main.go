@@ -3491,16 +3491,18 @@ accepted, so keep the default loopback address unless a key is set.`,
 	var workerBatch int
 	var workerCollection string
 	var workerIndex string
+	var workerParentPipe bool
 	embedWorkerCmd := &cobra.Command{
 		Use:    "embed-worker",
 		Short:  "Internal: embed a batch of documents (used by sync subprocess orchestrator)",
 		Hidden: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return embedWorker(workerBatch, workerCollection, workerIndex)
+			return embedWorker(workerBatch, workerCollection, workerIndex, workerParentPipe)
 		},
 	}
 	embedWorkerCmd.Flags().IntVar(&workerBatch, "batch", 500, "max documents to embed")
 	embedWorkerCmd.Flags().StringVar(&workerCollection, "collection", "", "restrict to one collection")
+	embedWorkerCmd.Flags().BoolVar(&workerParentPipe, "parent-pipe", false, "exit when stdin closes (orchestrator died)")
 	embedWorkerCmd.Flags().StringVar(&workerIndex, "index", "", "named index (must match the orchestrator's)")
 
 	// --- export ---

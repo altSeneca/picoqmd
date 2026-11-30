@@ -156,7 +156,7 @@ func (s *BM25OnlySearcher) Search(ctx context.Context, query, intent, collection
 // Stub functions
 // ---------------------------------------------------------------------------
 
-func embedWorker(maxDocs int, collection, index string) error {
+func embedWorker(maxDocs int, collection, index string, parentPipe bool) error {
 	return fmt.Errorf("embedding not supported on this platform (requires amd64 or arm64)")
 }
 

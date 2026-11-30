@@ -7,6 +7,7 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -1012,6 +1013,19 @@ func extractLibsFromTarGz(tgzPath, destDir string) error {
 // when non-empty. `index` is the named index ("" = default) and is
 // forwarded to the embed-worker subprocess so it opens the same DB.
 func embedAll(store *Store, collection, index string) error {
+	// One orchestrator at a time per index: a second one could skip or
+	// re-chunk a document the first is mid-way through embedding. Busy is
+	// not a failure (a scheduled job overlapping a manual run exits 0).
+	release, err := acquireEmbedLock(index)
+	if errors.Is(err, errEmbedLockBusy) {
+		fmt.Println("Another embed is already running; skipping.")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	fp := embedFingerprint()
 	total, err := store.CountUnembedded(fp, collection)
 	if err != nil {
@@ -1056,7 +1070,7 @@ func embedAll(store *Store, collection, index string) error {
 			break
 		}
 
-		args := []string{"embed-worker", "--batch", strconv.Itoa(batchSize)}
+		args := []string{"embed-worker", "--parent-pipe", "--batch", strconv.Itoa(batchSize)}
 		if collection != "" {
 			args = append(args, "--collection", collection)
 		}
@@ -1070,6 +1084,12 @@ func embedAll(store *Store, collection, index string) error {
 		cmd.Stdout = workerOut
 		cmd.Stderr = workerErr
 		cmd.Env = os.Environ()
+		// The worker watches this pipe: if we die it sees EOF and exits,
+		// so no embedding continues after the lock is gone. We never
+		// write to it; Wait closes it when the worker exits.
+		if _, pipeErr := cmd.StdinPipe(); pipeErr != nil {
+			return pipeErr
+		}
 
 		err = cmd.Run()
 		if ee, ok := err.(*exec.ExitError); ok && ee.ExitCode() == embedEngineUnavailableExit {
@@ -1113,7 +1133,10 @@ func embedAll(store *Store, collection, index string) error {
 	return nil
 }
 
-func embedWorker(maxDocs int, collection, index string) error {
+func embedWorker(maxDocs int, collection, index string, parentPipe bool) error {
+	if parentPipe {
+		go watchParentPipe(os.Stdin, func() { os.Exit(embedParentGoneExit) })
+	}
 	cfg, _, err := loadConfig(index)
 	if err != nil {
 		return err

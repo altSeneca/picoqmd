@@ -13,6 +13,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -218,6 +219,15 @@ func newMigrateVectorsCmd(dbPathFn func() string) *cobra.Command {
 				sizeBefore = st.Size()
 			}
 
+			release, err := acquireEmbedLockForDB(dbp)
+			if errors.Is(err, errEmbedLockBusy) {
+				return fmt.Errorf("an embed is running; wait for it to finish and retry")
+			}
+			if err != nil {
+				return err
+			}
+			defer release()
+
 			store, err := NewStore(dbp)
 			if err != nil {
 				return err
@@ -306,6 +316,16 @@ func newCleanupCmd(dbPathFn func() string) *cobra.Command {
 		Short: "Delete stale-fingerprint and orphaned vectors (re-embed with `picoqmd sync` after)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dryRun, _ := cmd.Flags().GetBool("dry-run")
+			if !dryRun {
+				release, err := acquireEmbedLockForDB(dbPathFn())
+				if errors.Is(err, errEmbedLockBusy) {
+					return fmt.Errorf("an embed is running; wait for it to finish and retry")
+				}
+				if err != nil {
+					return err
+				}
+				defer release()
+			}
 			store, err := NewStore(dbPathFn())
 			if err != nil {
 				return err
