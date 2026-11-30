@@ -705,7 +705,16 @@ func (h *HybridSearcher) Search(ctx context.Context, query, intent, collection s
 	for id, sc := range rrfScores {
 		rrfRanked = append(rrfRanked, rrfEntry{id, sc})
 	}
-	sort.Slice(rrfRanked, func(i, j int) bool { return rrfRanked[i].score > rrfRanked[j].score })
+	sort.Slice(rrfRanked, func(i, j int) bool {
+		if rrfRanked[i].score != rrfRanked[j].score {
+			return rrfRanked[i].score > rrfRanked[j].score
+		}
+		a, b := docByID[rrfRanked[i].docID], docByID[rrfRanked[j].docID]
+		if a.Path != b.Path {
+			return a.Path < b.Path
+		}
+		return rrfRanked[i].docID < rrfRanked[j].docID
+	})
 
 	if len(rrfRanked) > maxRerank {
 		rrfRanked = rrfRanked[:maxRerank]
@@ -790,7 +799,15 @@ func (h *HybridSearcher) Search(ctx context.Context, query, intent, collection s
 		results = append(results, r)
 	}
 
-	sort.Slice(results, func(i, j int) bool { return results[i].Score > results[j].Score })
+	sort.Slice(results, func(i, j int) bool {
+		if results[i].Score != results[j].Score {
+			return results[i].Score > results[j].Score
+		}
+		if results[i].Path != results[j].Path {
+			return results[i].Path < results[j].Path
+		}
+		return results[i].DocID < results[j].DocID
+	})
 	if len(results) > limit {
 		results = results[:limit]
 	}

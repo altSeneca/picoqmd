@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -236,5 +237,126 @@ func TestSearchBM25Scoped(t *testing.T) {
 	}
 	if len(all) != 2 {
 		t.Fatalf("empty scope returned %d results, want 2", len(all))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic ordering and single-query multi-collection scope
+// ---------------------------------------------------------------------------
+
+// newMultiColStore builds a store with the given collections, each a map of
+// file name to body.
+func newMultiColStore(t *testing.T, cols map[string]map[string]string) *Store {
+	t.Helper()
+	dir := t.TempDir()
+	store, err := NewStore(filepath.Join(dir, "test.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	for col, files := range cols {
+		colDir := filepath.Join(dir, col)
+		if err := os.MkdirAll(colDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range files {
+			if err := os.WriteFile(filepath.Join(colDir, name), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := store.UpsertCollection(col, colDir, "**/*.md", ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := indexCollection(store, CollectionConfig{Name: col, Path: colDir, Glob: "**/*.md"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return store
+}
+
+func resultPaths(rs []SearchResult) string {
+	var p []string
+	for _, r := range rs {
+		p = append(p, r.Path)
+	}
+	return strings.Join(p, ",")
+}
+
+func TestSearchBM25ScopeOrderIndependent(t *testing.T) {
+	store := newMultiColStore(t, map[string]map[string]string{
+		"colA": {"a1.md": "# A one\nzebra herd", "a2.md": "# A two\nzebra herd"},
+		"colB": {"b1.md": "# B one\nzebra herd", "b2.md": "# B two\nzebra herd"},
+	})
+	ab, err := store.SearchBM25Scoped("zebra herd", "colA,colB", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ba, err := store.SearchBM25Scoped("zebra herd", "colB,colA", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ab) != 4 {
+		t.Fatalf("got %d results, want 4: %s", len(ab), resultPaths(ab))
+	}
+	if resultPaths(ab) != resultPaths(ba) {
+		t.Fatalf("scope order changed results:\n a,b: %s\n b,a: %s", resultPaths(ab), resultPaths(ba))
+	}
+}
+
+func TestSearchBM25UnscopedDeterministic(t *testing.T) {
+	store := newMultiColStore(t, map[string]map[string]string{
+		"colA": {"a1.md": "# A one\nzebra herd", "a2.md": "# A two\nzebra herd"},
+		"colB": {"b1.md": "# B one\nzebra herd", "b2.md": "# B two\nzebra herd"},
+		"colC": {"c1.md": "# C one\nzebra herd"},
+	})
+	first, err := store.SearchBM25Scoped("zebra herd", "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != 5 {
+		t.Fatalf("got %d results, want 5: %s", len(first), resultPaths(first))
+	}
+	want := resultPaths(first)
+	for i := 0; i < 20; i++ {
+		rs, err := store.SearchBM25Scoped("zebra herd", "", 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := resultPaths(rs); got != want {
+			t.Fatalf("run %d order changed:\n got:  %s\n want: %s", i, got, want)
+		}
+	}
+}
+
+func TestSearchBM25StrongMatchInSmallCollectionWins(t *testing.T) {
+	big := map[string]string{}
+	for i := 0; i < 40; i++ {
+		big[fmt.Sprintf("weak%02d.md", i)] = "# Notes " + fmt.Sprint(i) + "\n" +
+			strings.Repeat("filler words about unrelated matters here and there. ", 40) + "one stray mention of zebra."
+	}
+	store := newMultiColStore(t, map[string]map[string]string{
+		"big":   big,
+		"small": {"strong.md": "# Zebra zebra\nzebra zebra zebra zebra stripes"},
+	})
+	for _, scope := range []string{"big,small", "small,big"} {
+		rs, err := store.SearchBM25Scoped("zebra", scope, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rs) == 0 || rs[0].Path != "strong.md" {
+			t.Fatalf("scope %q: strong match not first: %s", scope, resultPaths(rs))
+		}
+	}
+}
+
+func TestSimpleRRFTieOrderedByPath(t *testing.T) {
+	// Two documents at rank 0 of different lists have identical fused scores.
+	bm25 := []SearchResult{{DocID: "id2", Path: "b.md"}}
+	vec := []SearchResult{{DocID: "id1", Path: "a.md"}}
+	for i := 0; i < 50; i++ {
+		rs := simpleRRF(bm25, vec, 10)
+		if len(rs) != 2 || rs[0].Path != "a.md" || rs[1].Path != "b.md" {
+			t.Fatalf("run %d: tie not ordered by path: %s", i, resultPaths(rs))
+		}
 	}
 }

@@ -489,15 +489,19 @@ func staleActivePaths(conn *sqlite.Conn, colID int64, activePaths map[string]boo
 
 // SearchBM25 performs FTS5 BM25 ranked search with column weights and b-correction.
 func (s *Store) SearchBM25(query string, limit int) ([]SearchResult, error) {
-	return s.searchBM25(query, "", limit)
+	return s.searchBM25(query, nil, limit)
 }
 
 // SearchBM25InCollection performs BM25 search scoped to a single collection.
 func (s *Store) SearchBM25InCollection(query, collection string, limit int) ([]SearchResult, error) {
-	return s.searchBM25(query, collection, limit)
+	return s.searchBM25(query, []string{collection}, limit)
 }
 
-func (s *Store) searchBM25(query, collection string, limit int) ([]SearchResult, error) {
+// searchBM25 runs one FTS5 query, optionally restricted to a set of
+// collections (nil or empty means all). Scores come from a single FTS table
+// with global statistics, so they are comparable across collections. Ties are
+// broken by collection name and relative path, so the order is stable.
+func (s *Store) searchBM25(query string, collections []string, limit int) ([]SearchResult, error) {
 	conn, err := s.pool.Take(context.Background())
 	if err != nil {
 		return nil, err
@@ -537,13 +541,21 @@ func (s *Store) searchBM25(query, collection string, limit int) ([]SearchResult,
 		  AND d.active = 1`
 	args := []any{ftsQuery}
 
-	if collection != "" {
-		sql += ` AND c.name = ?`
-		args = append(args, collection)
+	var cols []string
+	for _, c := range collections {
+		if c != "" {
+			cols = append(cols, c)
+		}
+	}
+	if len(cols) > 0 {
+		sql += ` AND c.name IN (?` + strings.Repeat(`, ?`, len(cols)-1) + `)`
+		for _, c := range cols {
+			args = append(args, c)
+		}
 	}
 
 	sql += `
-		ORDER BY score
+		ORDER BY score, c.name, d.path
 		LIMIT ?`
 	args = append(args, limit)
 
@@ -591,7 +603,15 @@ func (s *Store) searchBM25(query, collection string, limit int) ([]SearchResult,
 	for i := range order {
 		order[i] = i
 	}
-	sort.Slice(order, func(i, j int) bool { return results[order[i]].Score > results[order[j]].Score })
+	// Ties break by absolute path (collection path + relative path) so the
+	// final order is deterministic.
+	sort.Slice(order, func(i, j int) bool {
+		a, b := order[i], order[j]
+		if results[a].Score != results[b].Score {
+			return results[a].Score > results[b].Score
+		}
+		return absPaths[a] < absPaths[b]
+	})
 	sorted := make([]SearchResult, len(results))
 	sortedPaths := make([]string, len(results))
 	for i, idx := range order {
@@ -661,17 +681,16 @@ func parseScope(scope string) []string {
 
 // SearchBM25Scoped resolves a collection scope: "" searches all collections
 // (per-collection RRF), a single name searches that collection, and a
-// comma-separated list searches each listed collection separately and fuses
-// via RRF — so unrelated result sets can't crowd each other out. (qmd 2.8.3)
+// comma-separated list runs ONE query over the listed collections. BM25
+// scores are comparable across collections (one FTS table, global
+// statistics), so the order does not depend on the order of the names.
 func (s *Store) SearchBM25Scoped(query, scope string, limit int) ([]SearchResult, error) {
 	names := parseScope(scope)
 	switch len(names) {
 	case 0:
 		return s.SearchBM25Normalized(query, limit)
-	case 1:
-		return s.searchBM25(query, names[0], limit)
 	default:
-		return s.searchBM25RRF(query, names, limit)
+		return s.searchBM25(query, names, limit)
 	}
 }
 
@@ -687,53 +706,55 @@ func (s *Store) SearchBM25Normalized(query string, limit int) ([]SearchResult, e
 }
 
 // searchBM25RRF searches each named collection separately and fuses the
-// ranked lists with reciprocal rank fusion.
+// ranked lists with reciprocal rank fusion. Used for unscoped search, where a
+// single global query would let the very large collections crowd out small
+// ones. Every collection's rank-0 hit has the same fused score, so ties are
+// ordered by the hit's own BM25 score (higher is better), then by path.
 func (s *Store) searchBM25RRF(query string, names []string, limit int) ([]SearchResult, error) {
-	// Run per-collection searches
-	type rankedList struct {
-		results []SearchResult
+	names = append([]string(nil), names...)
+	sort.Strings(names)
+
+	type fused struct {
+		r     SearchResult // Score holds the hit's own BM25 score until the end
+		fused float64
 	}
-	var lists []rankedList
+	var entries []fused
 	for _, name := range names {
 		results, err := s.SearchBM25InCollection(query, name, limit)
 		if err != nil {
 			continue
 		}
-		if len(results) > 0 {
-			lists = append(lists, rankedList{results: results})
+		for rank, r := range results {
+			entries = append(entries, fused{r: r, fused: 1.0 / float64(rrfK+rank+1)})
 		}
 	}
-
-	if len(lists) == 0 {
+	if len(entries) == 0 {
 		return nil, nil
 	}
 
-	// Per-collection RRF fusion: each collection is a separate ranked list
-	scores := make(map[string]float64)
-	docs := make(map[string]SearchResult)
-	for _, list := range lists {
-		for rank, r := range list.results {
-			scores[r.DocID] += 1.0 / float64(rrfK+rank+1)
-			if _, ok := docs[r.DocID]; !ok {
-				docs[r.DocID] = r
-			}
+	sort.Slice(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if a.fused != b.fused {
+			return a.fused > b.fused
 		}
-	}
-
-	type entry struct {
-		docID string
-		score float64
-	}
-	var entries []entry
-	for id, sc := range scores {
-		entries = append(entries, entry{id, sc})
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].score > entries[j].score })
+		if a.r.Score != b.r.Score {
+			return a.r.Score > b.r.Score
+		}
+		if a.r.Path != b.r.Path {
+			return a.r.Path < b.r.Path
+		}
+		return a.r.DocID < b.r.DocID
+	})
 
 	var results []SearchResult
+	seen := make(map[string]bool)
 	for _, e := range entries {
-		r := docs[e.docID]
-		r.Score = e.score
+		if seen[e.r.DocID] {
+			continue
+		}
+		seen[e.r.DocID] = true
+		r := e.r
+		r.Score = e.fused
 		results = append(results, r)
 		if len(results) >= limit {
 			break
@@ -885,7 +906,14 @@ func (s *Store) searchVector(query string, queryVec []float32, collection string
 	for h, b := range bestByHash {
 		sorted_ = append(sorted_, scored{h, b.score, b.seq})
 	}
-	sort.Slice(sorted_, func(i, j int) bool { return sorted_[i].score > sorted_[j].score })
+	// Ties break by content hash (paths are resolved after truncation) so
+	// repeated runs return the same order.
+	sort.Slice(sorted_, func(i, j int) bool {
+		if sorted_[i].score != sorted_[j].score {
+			return sorted_[i].score > sorted_[j].score
+		}
+		return sorted_[i].hash < sorted_[j].hash
+	})
 	if len(sorted_) > limit {
 		sorted_ = sorted_[:limit]
 	}
@@ -2453,7 +2481,16 @@ func simpleRRF(bm25, vec []SearchResult, limit int) []SearchResult {
 	for id, sc := range scores {
 		entries = append(entries, entry{id, sc})
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].score > entries[j].score })
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].score != entries[j].score {
+			return entries[i].score > entries[j].score
+		}
+		a, b := docs[entries[i].docID], docs[entries[j].docID]
+		if a.Path != b.Path {
+			return a.Path < b.Path
+		}
+		return entries[i].docID < entries[j].docID
+	})
 
 	var results []SearchResult
 	for _, e := range entries {
