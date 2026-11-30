@@ -209,7 +209,7 @@ func TestSearchBM25Scoped(t *testing.T) {
 		if _, err := store.UpsertCollection(col, filepath.Join(dir, col), "**/*.md", ""); err != nil {
 			t.Fatal(err)
 		}
-		if err := indexCollection(store, CollectionConfig{Name: col, Path: filepath.Join(dir, col), Glob: "**/*.md"}); err != nil {
+		if err := indexCollection(store, CollectionConfig{Name: col, Path: filepath.Join(dir, col), Glob: "**/*.md"}, false); err != nil {
 			t.Fatal(err)
 		}
 	}

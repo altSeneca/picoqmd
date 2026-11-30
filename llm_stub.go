@@ -164,9 +164,9 @@ func embedAll(store *Store, collection, index string) error {
 	return fmt.Errorf("embedding not supported on this platform (requires amd64 or arm64)")
 }
 
-func syncAll(store *Store, engine Embedder, cfg *Config, skipEmbed bool, index string) error {
+func syncAll(store *Store, engine Embedder, cfg *Config, skipEmbed bool, index string, full bool) error {
 	for _, col := range cfg.Collections {
-		if err := indexCollection(store, col); err != nil {
+		if err := indexCollection(store, col, full); err != nil {
 			log.Printf("error indexing %s: %v", col.Name, err)
 		}
 	}

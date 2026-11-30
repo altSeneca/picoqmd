@@ -143,7 +143,7 @@ func writeDoc(t *testing.T, store *Store, colID int64, dir, name, content string
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.UpsertDocument(colID, name, extractTitle(content, name), content); err != nil {
+	if err := store.UpsertDocument(colID, name, extractTitle(content, name), content, -1, -1); err != nil {
 		t.Fatalf("UpsertDocument(%s): %v", name, err)
 	}
 }

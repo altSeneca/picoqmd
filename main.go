@@ -314,6 +314,12 @@ func (s *Store) migrate() error {
 	// ALTER TABLE fails silently if column already exists — that's fine
 	sqlitex.Execute(conn, `ALTER TABLE documents ADD COLUMN doc_len INTEGER NOT NULL DEFAULT 0`, nil)
 
+	// Migration: file mtime (ms) and size from the last index, so unchanged
+	// files can be skipped without reading them. -1 means "not trusted":
+	// re-read on the next sync.
+	sqlitex.Execute(conn, `ALTER TABLE documents ADD COLUMN mtime_ms INTEGER NOT NULL DEFAULT -1`, nil)
+	sqlitex.Execute(conn, `ALTER TABLE documents ADD COLUMN size INTEGER NOT NULL DEFAULT -1`, nil)
+
 	// Migration: add embedding fingerprint (model + chunker identity) so a
 	// model or chunker change marks existing vectors as pending instead of
 	// silently searching stale embeddings.
@@ -356,8 +362,10 @@ func (s *Store) UpsertCollection(name, path, glob, ctx string) (int64, error) {
 	return id, err
 }
 
-// UpsertDocument indexes a single document, updating FTS.
-func (s *Store) UpsertDocument(colID int64, relPath, title, content string) error {
+// UpsertDocument indexes a single document, updating FTS. mtimeMs and size
+// record the file's stat state for the unchanged-file fast path; pass -1 for
+// either to mark the row as not trusted.
+func (s *Store) UpsertDocument(colID int64, relPath, title, content string, mtimeMs, size int64) (err error) {
 	hash := contentHash(content)
 	docid := hash[:6]
 
@@ -366,7 +374,6 @@ func (s *Store) UpsertDocument(colID int64, relPath, title, content string) erro
 		return err
 	}
 	defer s.pool.Put(conn)
-
 	defer sqlitex.Save(conn)(&err)
 
 	// Check if document exists and hash unchanged
@@ -384,16 +391,20 @@ func (s *Store) UpsertDocument(colID int64, relPath, title, content string) erro
 		return err
 	}
 	if existingHash == hash {
-		return nil // unchanged
+		// Content unchanged: refresh only the stat state (and reactivate a
+		// row that was deactivated and has reappeared).
+		return sqlitex.Execute(conn,
+			`UPDATE documents SET mtime_ms=?, size=?, active=1 WHERE col_id=? AND path=?`,
+			&sqlitex.ExecOptions{Args: []any{mtimeMs, size, colID, relPath}})
 	}
 
 	// Upsert document row (doc_len = rune count / 4 ≈ token count)
 	docLen := utf8.RuneCountInString(content) / 4
 	err = sqlitex.Execute(conn,
-		`INSERT INTO documents (col_id, path, title, docid, hash, active, doc_len)
-		 VALUES (?, ?, ?, ?, ?, 1, ?)
-		 ON CONFLICT(col_id, path) DO UPDATE SET title=excluded.title, docid=excluded.docid, hash=excluded.hash, active=1, doc_len=excluded.doc_len`,
-		&sqlitex.ExecOptions{Args: []any{colID, relPath, title, docid, hash, docLen}})
+		`INSERT INTO documents (col_id, path, title, docid, hash, active, doc_len, mtime_ms, size)
+		 VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+		 ON CONFLICT(col_id, path) DO UPDATE SET title=excluded.title, docid=excluded.docid, hash=excluded.hash, active=1, doc_len=excluded.doc_len, mtime_ms=excluded.mtime_ms, size=excluded.size`,
+		&sqlitex.ExecOptions{Args: []any{colID, relPath, title, docid, hash, docLen, mtimeMs, size}})
 	if err != nil {
 		return err
 	}
@@ -433,35 +444,40 @@ func (s *Store) DeactivateStale(colID int64, activePaths map[string]bool) error 
 		return err
 	}
 	defer s.pool.Put(conn)
-
-	var stalePaths []string
-	err = sqlitex.Execute(conn,
-		`SELECT path FROM documents WHERE col_id=? AND active=1`,
-		&sqlitex.ExecOptions{
-			Args: []any{colID},
-			ResultFunc: func(stmt *sqlite.Stmt) error {
-				p := stmt.ColumnText(0)
-				if !activePaths[p] {
-					stalePaths = append(stalePaths, p)
-				}
-				return nil
-			},
-		})
+	stale, err := staleActivePaths(conn, colID, activePaths)
 	if err != nil {
 		return err
 	}
-
-	for _, p := range stalePaths {
+	for _, p := range stale {
 		if err := sqlitex.Execute(conn,
 			`UPDATE documents SET active=0 WHERE col_id=? AND path=?`,
 			&sqlitex.ExecOptions{Args: []any{colID, p}}); err != nil {
 			return err
 		}
 	}
-	if len(stalePaths) > 0 {
-		fmt.Printf("  Deactivated %d stale documents\n", len(stalePaths))
+	if len(stale) > 0 {
+		fmt.Printf("  Deactivated %d stale documents\n", len(stale))
 	}
 	return nil
+}
+
+// staleActivePaths returns the collection's active paths that are not in
+// activePaths.
+func staleActivePaths(conn *sqlite.Conn, colID int64, activePaths map[string]bool) ([]string, error) {
+	var stale []string
+	err := sqlitex.Execute(conn,
+		`SELECT path FROM documents WHERE col_id=? AND active=1`,
+		&sqlitex.ExecOptions{
+			Args: []any{colID},
+			ResultFunc: func(stmt *sqlite.Stmt) error {
+				p := stmt.ColumnText(0)
+				if !activePaths[p] {
+					stale = append(stale, p)
+				}
+				return nil
+			},
+		})
+	return stale, err
 }
 
 // SearchBM25 performs FTS5 BM25 ranked search with column weights and b-correction.
@@ -2166,7 +2182,41 @@ func textResult(text string) map[string]any {
 // Collection indexing
 // ---------------------------------------------------------------------------
 
-func indexCollection(store *Store, col CollectionConfig) error {
+const (
+	// racyWindowMs: a file modified less than this long before we stat it
+	// may still be mid-write with the same mtime tick (git's "racy clean"
+	// problem), so its stat state is stored untrusted and it is re-read on
+	// the next sync.
+	racyWindowMs = 2000
+)
+
+type fileStat struct{ mtimeMs, size int64 }
+
+// loadActiveStats returns path -> stored stat state for a collection's
+// active documents.
+func (s *Store) loadActiveStats(colID int64) (map[string]fileStat, error) {
+	conn, err := s.pool.Take(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer s.pool.Put(conn)
+	m := make(map[string]fileStat)
+	err = sqlitex.Execute(conn,
+		`SELECT path, mtime_ms, size FROM documents WHERE col_id=? AND active=1`,
+		&sqlitex.ExecOptions{
+			Args: []any{colID},
+			ResultFunc: func(stmt *sqlite.Stmt) error {
+				m[stmt.ColumnText(0)] = fileStat{stmt.ColumnInt64(1), stmt.ColumnInt64(2)}
+				return nil
+			},
+		})
+	return m, err
+}
+
+// indexCollection indexes one collection. Files whose mtime and size match
+// the last index (and whose row is active) are skipped without being read
+// unless full is set.
+func indexCollection(store *Store, col CollectionConfig, full bool) (err error) {
 	absPath, err := filepath.Abs(col.Path)
 	if err != nil {
 		return err
@@ -2182,13 +2232,22 @@ func indexCollection(store *Store, col CollectionConfig) error {
 		return fmt.Errorf("bad glob %q: %w", glob, err)
 	}
 
+	// UpsertCollection takes (and returns) its own pooled conn, so it runs
+	// before the walk conn is taken.
 	colID, err := store.UpsertCollection(col.Name, absPath, glob, col.Context)
 	if err != nil {
 		return err
 	}
 
+	var known map[string]fileStat
+	if !full {
+		if known, err = store.loadActiveStats(colID); err != nil {
+			return err
+		}
+	}
+
 	activePaths := make(map[string]bool)
-	var count int
+	var count, unchanged int
 	err = filepath.WalkDir(absPath, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -2210,8 +2269,18 @@ func indexCollection(store *Store, col CollectionConfig) error {
 			return nil
 		}
 
+		statTime := time.Now()
 		info, err := d.Info()
 		if err != nil || info.Size() > maxIndexFileBytes {
+			return nil
+		}
+		mtimeMs := info.ModTime().UnixMilli()
+		size := info.Size()
+
+		if prev, ok := known[relPath]; ok && mtimeMs != -1 && prev.mtimeMs == mtimeMs && prev.size == size {
+			activePaths[relPath] = true
+			unchanged++
+			count++
 			return nil
 		}
 
@@ -2223,9 +2292,14 @@ func indexCollection(store *Store, col CollectionConfig) error {
 			return nil
 		}
 
+		// Racy-clean rule: a file this fresh is stored untrusted.
+		if statTime.UnixMilli()-mtimeMs < racyWindowMs {
+			mtimeMs = -1
+		}
+
 		activePaths[relPath] = true
 		title := extractTitle(string(content), relPath)
-		if err := store.UpsertDocument(colID, relPath, title, string(content)); err != nil {
+		if err := store.UpsertDocument(colID, relPath, title, string(content), mtimeMs, size); err != nil {
 			log.Printf("  skip %s: %v", relPath, err)
 			return nil
 		}
@@ -2240,7 +2314,7 @@ func indexCollection(store *Store, col CollectionConfig) error {
 		log.Printf("  warning: deactivate stale: %v", err)
 	}
 
-	fmt.Printf("  Indexed %d documents from %q\n", count, col.Name)
+	fmt.Printf("  Indexed %d documents from %q (%d unchanged)\n", count, col.Name, unchanged)
 	return nil
 }
 
@@ -3103,7 +3177,7 @@ Quick start:
 			}
 		}
 
-		if err := syncAll(store, engine, cfg, noEmbed, indexName); err != nil {
+		if err := syncAll(store, engine, cfg, noEmbed, indexName, false); err != nil {
 			return err
 		}
 
@@ -3129,6 +3203,7 @@ Quick start:
 	// --- sync (replaces update + embed) ---
 	syncRunE := func(cmd *cobra.Command, args []string) error {
 		noEmbed, _ := cmd.Flags().GetBool("no-embed")
+		full, _ := cmd.Flags().GetBool("full")
 
 		cfg, _, err := loadConfig(indexName)
 		if err != nil {
@@ -3141,7 +3216,7 @@ Quick start:
 		defer store.Close()
 
 		engine := NewLLMEngine(cacheDir())
-		return syncAll(store, engine, cfg, noEmbed, indexName)
+		return syncAll(store, engine, cfg, noEmbed, indexName, full)
 	}
 
 	syncCmd := &cobra.Command{
@@ -3150,6 +3225,7 @@ Quick start:
 		RunE:  syncRunE,
 	}
 	syncCmd.Flags().Bool("no-embed", false, "skip embedding (BM25-only re-index)")
+	syncCmd.Flags().Bool("full", false, "re-read every file instead of skipping those with unchanged mtime and size")
 
 	updateCmd := &cobra.Command{
 		Use:   "update",
@@ -3157,6 +3233,7 @@ Quick start:
 		RunE:  syncRunE,
 	}
 	updateCmd.Flags().Bool("no-embed", false, "skip embedding (BM25-only re-index)")
+	updateCmd.Flags().Bool("full", false, "re-read every file instead of skipping those with unchanged mtime and size")
 
 	embedCmd := &cobra.Command{
 		Use:   "embed",

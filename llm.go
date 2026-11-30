@@ -1247,9 +1247,9 @@ func embedWorker(maxDocs int, collection, index string, parentPipe bool) error {
 
 // syncAll re-indexes all collections then embeds any unembedded documents.
 // `index` is the named index ("" = default), forwarded to the embed step.
-func syncAll(store *Store, engine Embedder, cfg *Config, skipEmbed bool, index string) error {
+func syncAll(store *Store, engine Embedder, cfg *Config, skipEmbed bool, index string, full bool) error {
 	for _, col := range cfg.Collections {
-		if err := indexCollection(store, col); err != nil {
+		if err := indexCollection(store, col, full); err != nil {
 			log.Printf("error indexing %s: %v", col.Name, err)
 		}
 	}
