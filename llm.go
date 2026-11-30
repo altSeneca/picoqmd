@@ -169,7 +169,7 @@ func (e *LLMEngine) ensureRerankModel() error {
 
 	modelPath := filepath.Join(e.modelsDir, defaultModels[1].Filename)
 	if _, err := os.Stat(modelPath); err != nil {
-		return fmt.Errorf("reranker model not found at %s", modelPath)
+		return fmt.Errorf("reranker model not found at %s — download with: picoqmd model download reranker", modelPath)
 	}
 
 	model, err := llama.ModelLoadFromFile(modelPath, modelParams())
@@ -207,7 +207,7 @@ func (e *LLMEngine) ensureExpandModel() error {
 
 	modelPath := filepath.Join(e.modelsDir, defaultModels[2].Filename)
 	if _, err := os.Stat(modelPath); err != nil {
-		return fmt.Errorf("expansion model not found at %s", modelPath)
+		return fmt.Errorf("expansion model not found at %s — download with: picoqmd model download expansion", modelPath)
 	}
 
 	model, err := llama.ModelLoadFromFile(modelPath, modelParams())
@@ -473,12 +473,13 @@ func (e *LLMEngine) Rerank(query, intent string, candidates []string) ([]float64
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	// No usable reranker: report it instead of inventing neutral scores.
+	// A flat 0.5 fed into the position-aware blend is not neutral (the
+	// weight tiers differ, so rank 4 could overtake rank 3) and it reported
+	// blended scores that no model produced. The caller falls back to the
+	// plain RRF order.
 	if err := e.ensureRerankModel(); err != nil {
-		scores := make([]float64, len(candidates))
-		for i := range scores {
-			scores[i] = 0.5
-		}
-		return scores, nil
+		return nil, err
 	}
 
 	vocab := llama.ModelGetVocab(e.rerankModel)

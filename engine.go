@@ -117,6 +117,33 @@ func modelExists(modelsDir, filename string) bool {
 	return err == nil
 }
 
+// hybridModelNotice explains, in one line, which stages of the hybrid
+// pipeline a search ran without because an opt-in model is not installed.
+// It returns "" when nothing was silently dropped: the model is present, or
+// the caller disabled that stage itself. The reranker and expansion models
+// are opt-in by design (they are 1.6GB together), so a missing one is not an
+// error, but a search that claims to be "full hybrid" must say so.
+func hybridModelNotice(modelsDir string, noExpand, noRerank bool) string {
+	var models, stages []string
+	if !noExpand && !modelExists(modelsDir, defaultModels[2].Filename) {
+		models = append(models, defaultModels[2].Name)
+		stages = append(stages, "query expansion")
+	}
+	if !noRerank && !modelExists(modelsDir, defaultModels[1].Filename) {
+		models = append(models, defaultModels[1].Name)
+		stages = append(stages, "re-ranking")
+	}
+	if len(models) == 0 {
+		return ""
+	}
+	noun, target := "model", models[0]
+	if len(models) > 1 {
+		noun, target = "models", "all"
+	}
+	return fmt.Sprintf("note: %s %s not installed, so this search ran without %s. Install with: picoqmd model download %s",
+		strings.Join(models, " and "), noun, strings.Join(stages, " or "), target)
+}
+
 func ensureModel(modelsDir, name string) error {
 	for _, spec := range defaultModels {
 		if spec.Name != name {

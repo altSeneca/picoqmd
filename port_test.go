@@ -360,3 +360,40 @@ func TestSimpleRRFTieOrderedByPath(t *testing.T) {
 		}
 	}
 }
+
+func TestHybridModelNotice(t *testing.T) {
+	dir := t.TempDir()
+	touch := func(i int) {
+		if err := os.WriteFile(filepath.Join(dir, defaultModels[i].Filename), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Both opt-in models absent: one line naming both and the one command.
+	got := hybridModelNotice(dir, false, false)
+	for _, want := range []string{"expansion and reranker models", "query expansion or re-ranking", "picoqmd model download all"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("notice %q missing %q", got, want)
+		}
+	}
+
+	// A stage the caller turned off is not reported as missing.
+	if got := hybridModelNotice(dir, true, true); got != "" {
+		t.Fatalf("stages disabled by caller, want no notice, got %q", got)
+	}
+	got = hybridModelNotice(dir, true, false)
+	if !strings.Contains(got, "reranker model not installed") || !strings.Contains(got, "model download reranker") {
+		t.Fatalf("reranker-only notice wrong: %q", got)
+	}
+
+	touch(1)
+	got = hybridModelNotice(dir, false, false)
+	if !strings.Contains(got, "expansion model not installed") || strings.Contains(got, "reranker") {
+		t.Fatalf("expansion-only notice wrong: %q", got)
+	}
+
+	touch(2)
+	if got := hybridModelNotice(dir, false, false); got != "" {
+		t.Fatalf("all models present, want no notice, got %q", got)
+	}
+}

@@ -55,7 +55,7 @@ import (
 // ---------------------------------------------------------------------------
 
 const (
-	version       = "0.8.1"
+	version       = "0.8.2"
 	defaultDB     = "index.sqlite"
 	chunkTarget   = 900 // target tokens per chunk
 	chunkLookback = 200 // tokens to look back for break points
@@ -2036,7 +2036,15 @@ func (m *MCPServer) callTool(params json.RawMessage) (any, error) {
 		}
 		filtered := filterMinScore(results, args.MinScore)
 		saveNote(filtered, args.Note)
-		return applyMaxChars(toolResult(filtered), args.MaxChars), nil
+		res := applyMaxChars(toolResult(filtered), args.MaxChars)
+		// Results stay a JSON array in the first content item; the notice
+		// rides in a second one so the agent sees the pipeline was partial.
+		if notice := hybridModelNotice(m.engine.ModelsDir(), args.NoExpand, args.NoRerank); notice != "" {
+			if content, ok := res["content"].([]map[string]any); ok {
+				res["content"] = append(content, map[string]any{"type": "text", "text": notice})
+			}
+		}
+		return res, nil
 
 	case "research":
 		// Composite: BM25 + vector search, deduplicated via RRF
@@ -3522,6 +3530,9 @@ Quick start:
 			results, err := hybrid.Search(context.Background(), query, searchIntent, col, limit)
 			if err != nil {
 				return err
+			}
+			if notice := hybridModelNotice(engine.ModelsDir(), noExpand, noRerank); notice != "" {
+				fmt.Fprintln(os.Stderr, notice)
 			}
 			return printResults(results, format)
 		},

@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.8.2] - 2026-11-30
+
+### Fixes
+
+- **`deep_search` and `query` now say when they ran without the opt-in
+  models.** The reranker and expansion models are only installed by
+  `picoqmd model download`, and a search without them used to return results
+  with no hint that expansion or re-ranking had been skipped. The MCP
+  `deep_search` result now carries a second text item naming the missing
+  model and the command that installs it, and `picoqmd query` prints the same
+  line to stderr. Nothing is reported for a stage you turned off yourself
+  with `noExpand` / `noRerank`.
+- **A missing reranker no longer distorts result order.** The engine used to
+  hand back a flat 0.5 for every candidate, which the position-aware blend
+  turned into made-up scores and could use to move rank 4 above rank 3.
+  Without a reranker, results now keep the plain RRF order and RRF scores.
+
 ## [0.8.1] - 2026-11-30
 
 ### Fixes

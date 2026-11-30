@@ -218,6 +218,8 @@ Models (~2GB total):
 | reranker | ~600MB | Cross-encoder re-ranking (opt-in via `model download`) |
 | expansion | ~1GB | Query expansion (opt-in via `model download`) |
 
+Without the reranker or expansion model, `query` and the MCP `deep_search` tool still run, as BM25 + vector fusion, and print a one-line note naming the missing model.
+
 ### `mcp`: MCP server
 
 ```
