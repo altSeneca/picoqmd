@@ -48,6 +48,28 @@ type QueryExpansion struct {
 	Type  string `json:"type"` // "lex" or "vec"
 }
 
+// dedupeExpansions drops expansions that would only repeat work: one whose
+// text equals the original query (the original already runs as both a
+// keyword and a vector search at 2x weight, and parseExpansions and the
+// no-model fallback pad with it), and one that repeats an earlier expansion
+// of the same type. Without this a duplicate ran its own search and was
+// counted again in RRF fusion. (qmd 2.9.0)
+func dedupeExpansions(original string, exps []QueryExpansion) []QueryExpansion {
+	original = strings.TrimSpace(original)
+	seen := make(map[string]bool, len(exps))
+	out := make([]QueryExpansion, 0, len(exps))
+	for _, e := range exps {
+		q := strings.TrimSpace(e.Query)
+		key := e.Type + "\n" + q
+		if q == "" || q == original || seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, e)
+	}
+	return out
+}
+
 // combineForSnippet merges the user's query and intent into a single string
 // suitable for snippet anchoring (`queryTerms` + highlight). The vector
 // embedding is unaffected — only snippet selection sees the combined text.

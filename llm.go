@@ -614,7 +614,7 @@ func (h *HybridSearcher) Search(ctx context.Context, query, intent, collection s
 	queries := []weightedQuery{
 		{query: query, weight: 2.0, types: "both"},
 	}
-	for _, exp := range expansions {
+	for _, exp := range dedupeExpansions(query, expansions) {
 		queries = append(queries, weightedQuery{query: exp.Query, weight: 1.0, types: exp.Type})
 	}
 

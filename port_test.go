@@ -80,6 +80,23 @@ func TestModelFileHashSidecar(t *testing.T) {
 // truncateMRL — Matryoshka truncation
 // ---------------------------------------------------------------------------
 
+func TestDedupeExpansions(t *testing.T) {
+	got := dedupeExpansions("reset password", []QueryExpansion{
+		{Query: "reset password", Type: "lex"},    // equals original: dropped
+		{Query: " recover account ", Type: "lex"}, // kept
+		{Query: "recover account", Type: "lex"},   // same type + text: dropped
+		{Query: "recover account", Type: "vec"},   // other type: kept
+		{Query: "reset password", Type: "vec"},    // padding: dropped
+		{Query: "  ", Type: "vec"},                // empty: dropped
+	})
+	if len(got) != 2 || got[0].Type != "lex" || got[1].Type != "vec" {
+		t.Fatalf("got %+v, want one lex and one vec 'recover account'", got)
+	}
+	if out := dedupeExpansions("q", nil); len(out) != 0 {
+		t.Errorf("nil input: got %+v", out)
+	}
+}
+
 func TestTruncateMRL(t *testing.T) {
 	vec := []float32{3, 4, 0, 0, 5, 12}
 	out := truncateMRL(vec, 2)
